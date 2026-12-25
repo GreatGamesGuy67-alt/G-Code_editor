@@ -32,6 +32,7 @@
     .setup-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
     .setup-grid label { display: flex; flex-direction: column; gap: 3px; color: var(--muted); font-size: 9.5px; font-weight: 700; }
     .setup-grid input[type="number"] { width: 100%; box-sizing: border-box; }
+    .setup-note { color: var(--muted); font-size: 10px; line-height: 1.4; margin-top: 6px; }
 
     .slots { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; margin-bottom: 7px; }
     .slot { background: #1e222d; border: 1px solid var(--border); border-radius: 6px; padding: 5px; cursor: pointer; }
@@ -145,7 +146,11 @@
           <label>Travel (mm/s)<input type="number" id="travelSpeed" value="150" min="1" max="500" /></label>
           <label>Retract (mm)<input type="number" id="retractLength" value="1.0" min="0" max="20" step="0.1" /></label>
           <label>Retract (mm/s)<input type="number" id="retractSpeed" value="40" min="1" max="200" /></label>
+          <label>Lift Z (mm)<input type="number" id="endLift" value="5" min="0" max="50" step="0.5" /></label>
+          <label>Lift (mm/s)<input type="number" id="endLiftSpeed" value="10" min="1" max="100" /></label>
+          <label>Cool nozzle to (C)<input type="number" id="cooldownTemp" value="50" min="0" max="150" /></label>
         </div>
+        <div class="setup-note" id="overlapStatus">Overlap check uses object bounds only; imported G-code paths are not automatically merged.</div>
       </div>
 
       <div class="sec">
@@ -366,6 +371,56 @@
       return Number.isFinite(value) ? value : fallback;
     }
 
+    function getFinalZAndMode(text) {
+      let z = 0;
+      let absolute = true;
+      String(text || '').split(/\r?\n/).forEach(raw => {
+        const line = raw.split(';')[0].trim().toUpperCase();
+        if (!line) return;
+        const tokens = line.split(/\s+/);
+        if (tokens[0] === 'G90') absolute = true;
+        else if (tokens[0] === 'G91') absolute = false;
+        else if (tokens[0] === 'G28') {
+          if (tokens.length === 1 || tokens.slice(1).some(token => token.startsWith('Z'))) z = 0;
+        } else if (tokens[0] === 'G92') {
+          const zToken = tokens.slice(1).find(token => token.startsWith('Z'));
+          if (zToken) {
+            const value = parseFloat(zToken.slice(1));
+            if (Number.isFinite(value)) z = value;
+          }
+        } else if (tokens[0] === 'G0' || tokens[0] === 'G1') {
+          const zToken = tokens.slice(1).find(token => token.startsWith('Z'));
+          if (zToken) {
+            const value = parseFloat(zToken.slice(1));
+            if (Number.isFinite(value)) z = absolute ? value : z + value;
+          }
+        }
+      });
+      return { z, absolute };
+    }
+
+    function updateOverlapStatus() {
+      const status = document.getElementById('overlapStatus');
+      const overlaps = [];
+      for (let i = 0; i < gcodeObjects.length; i++) {
+        const a = gcodeObjects[i].bounds;
+        if (!a.valid) continue;
+        for (let j = i + 1; j < gcodeObjects.length; j++) {
+          const b = gcodeObjects[j].bounds;
+          if (!b.valid) continue;
+          const intersects = a.minX < b.maxX && a.maxX > b.minX &&
+            a.minY < b.maxY && a.maxY > b.minY &&
+            a.minZ < b.maxZ && a.maxZ > b.minZ;
+          if (intersects) overlaps.push(`${gcodeObjects[i].name} / ${gcodeObjects[j].name}`);
+        }
+      }
+      status.textContent = overlaps.length
+        ? `Potential overlapping object bounds: ${overlaps.slice(0, 3).join('; ')}${overlaps.length > 3 ? `; +${overlaps.length - 3} more` : ''}. Check the toolpaths; this is not a geometry merge.`
+        : 'No overlapping object bounds detected. Imported G-code paths are not automatically merged.';
+      status.style.color = overlaps.length ? '#facc15' : '';
+      return overlaps;
+    }
+
     function readTemperaturesFromText(text) {
       const nozzleSet = text.match(/(?:^|[\r\n])M104\s+S([0-9]+(?:\.[0-9]+)?)/i);
       const nozzleWait = text.match(/(?:^|[\r\n])M109\s+S([0-9]+(?:\.[0-9]+)?)/i);
@@ -387,17 +442,22 @@
       if (!document.getElementById('autoSetupChk').checked) return text;
       let source = String(text || '').replace(/^\uFEFF/, '');
       source = source.replace(/; === G-Code Editor Printer & Slicer Setup ===[\s\S]*?; === End Printer & Slicer Setup ===\r?\n?/i, '').replace(/^\s+/, '');
+      source = source.replace(/; === G-Code Editor Print End ===[\s\S]*$/i, '').replace(/\s+$/, '');
+      if (!source.trim()) return source;
+
       const upper = source.toUpperCase();
-      const hasG28 = /(?:^|[\r\n])G28(?:\s|;|$)/.test(upper);
-      const hasG90 = /(?:^|[\r\n])G90(?:\s|;|$)/.test(upper);
-      const hasM82 = /(?:^|[\r\n])M82(?:\s|;|$)/.test(upper);
-      const hasM83 = /(?:^|[\r\n])M83(?:\s|;|$)/.test(upper);
-      const hasM140 = /(?:^|[\r\n])M140(?:\s|;|$)/.test(upper);
-      const hasM190 = /(?:^|[\r\n])M190(?:\s|;|$)/.test(upper);
-      const hasM104 = /(?:^|[\r\n])M104(?:\s|;|$)/.test(upper);
-      const hasM109 = /(?:^|[\r\n])M109(?:\s|;|$)/.test(upper);
+      const hasCommand = command => new RegExp(`(?:^|[\\r\\n])${command}(?:\\s|;|$)`, 'i').test(upper);
+      const hasPositiveTemperature = command => new RegExp(`(?:^|[\\r\\n])${command}\\s+S(?!0(?:\\.0+)?(?:\\s|;|$))[-+]?[0-9.]+`, 'i').test(upper);
+      const hasG28 = hasCommand('G28');
+      const hasG90 = hasCommand('G90');
+      const hasM82 = hasCommand('M82');
+      const hasM83 = hasCommand('M83');
+      const hasM140 = hasPositiveTemperature('M140');
+      const hasM190 = hasPositiveTemperature('M190');
+      const hasM104 = hasPositiveTemperature('M104');
+      const hasM109 = hasPositiveTemperature('M109');
       const hasG92E = /(?:^|[\r\n])G92\s+E(?:[-+]?[0-9.]+)/.test(upper);
-      const hasFan = /(?:^|[\r\n])M106(?:\s|;|$)/.test(upper);
+      const hasFan = hasCommand('M106');
 
       const nozzle = setupValue('nozzleTemp', 210);
       const bed = setupValue('bedTemp', 60);
@@ -410,38 +470,60 @@
       const retractSpeed = setupValue('retractSpeed', 40);
 
       const start = [];
-      start.push('; === G-Code Editor Printer & Slicer Setup ===');
-      start.push(`; layer_height=${layer}; first_layer_height=${firstLayer}`);
-      start.push(`; print_speed=${print}mm/s; travel_speed=${travel}mm/s`);
-      start.push(`; retraction=${retract}mm @ ${retractSpeed}mm/s`);
-      if (!hasG28) start.push('G28 ; Home all axes');
-      if (!hasG90) start.push('G90 ; Absolute positioning');
-      if (!hasM82 && !hasM83) start.push('M82 ; Absolute extrusion');
-      if (!hasM140) start.push(`M140 S${bed} ; Set bed temperature`);
-      if (!hasM190) start.push(`M190 S${bed} ; Wait for bed temperature`);
-      if (!hasM104) start.push(`M104 S${nozzle} ; Set nozzle temperature`);
-      if (!hasM109) start.push(`M109 S${nozzle} ; Wait for nozzle temperature`);
-      if (!hasG92E) start.push('G92 E0 ; Reset extruder position');
-      if (!hasFan) start.push(`M106 S${fan} ; Set part fan`);
-      start.push('; === End Printer & Slicer Setup ===');
+      const missing = [];
+      if (!hasG28) missing.push('G28 ; Home all axes');
+      if (!hasG90) missing.push('G90 ; Absolute positioning');
+      if (!hasM82 && !hasM83) missing.push('M82 ; Absolute extrusion');
+      if (!hasM140) missing.push(`M140 S${bed} ; Set bed temperature`);
+      if (!hasM190) missing.push(`M190 S${bed} ; Wait for bed temperature`);
+      if (!hasM104) missing.push(`M104 S${nozzle} ; Set nozzle temperature`);
+      if (!hasM109) missing.push(`M109 S${nozzle} ; Wait for nozzle temperature`);
+      if (!hasG92E) missing.push('G92 E0 ; Reset extruder position');
+      if (!hasFan) missing.push(`M106 S${fan} ; Set part fan`);
+      if (missing.length) {
+        start.push('; === G-Code Editor Printer & Slicer Setup ===');
+        start.push(`; layer_height=${layer}; first_layer_height=${firstLayer}`);
+        start.push(`; print_speed=${print}mm/s; travel_speed=${travel}mm/s`);
+        start.push(`; retraction=${retract}mm @ ${retractSpeed}mm/s`);
+        start.push(...missing, '; === End Printer & Slicer Setup ===', '');
+      }
 
-      let result = source;
-      if (start.length > 2 && source.trim()) result = start.join('\n') + '\n' + source.replace(/^\s+/, '');
-      else if (source.trim()) result = source;
+      const setupText = start.join('\n') + source;
+      const endState = getFinalZAndMode(source);
+      const requestedLift = Math.max(0, setupValue('endLift', 5));
+      const lift = Math.min(requestedLift, Math.max(0, HEIGHT - endState.z));
+      const liftSpeed = Math.max(1, setupValue('endLiftSpeed', 10));
+      const cooldownTemp = Math.max(0, setupValue('cooldownTemp', 50));
+      const end = ['; === G-Code Editor Print End ==='];
+      if (lift > 0) {
+        end.push('G91 ; Relative positioning for nozzle lift');
+        end.push(`G1 Z${lift.toFixed(2)} F${Math.round(liftSpeed * 60)} ; Lift nozzle`);
+        end.push(`${endState.absolute ? 'G90' : 'G91'} ; Restore positioning mode`);
+      }
+      end.push('M104 S0 ; Turn off nozzle heater');
+      end.push('M140 S0 ; Turn off bed heater');
+      end.push('M106 S255 ; Keep fan on while nozzle cools');
+      end.push(`M109 R${cooldownTemp} ; Wait for nozzle to cool`);
+      end.push('M107 ; Turn off part fan');
+      end.push('M84 ; Disable motors');
 
-      const endUpper = result.toUpperCase();
-      const hasEndNozzle = /(?:^|[\r\n])M104\s+S0(?:\s|;|$)/.test(endUpper);
-      const hasEndBed = /(?:^|[\r\n])M140\s+S0(?:\s|;|$)/.test(endUpper);
-      const hasFanOff = /(?:^|[\r\n])M107(?:\s|;|$)/.test(endUpper);
-      const hasMotorOff = /(?:^|[\r\n])M84(?:\s|;|$)/.test(endUpper);
-      const end = [];
-      if (!hasEndNozzle) end.push('M104 S0 ; Cool nozzle');
-      if (!hasEndBed) end.push('M140 S0 ; Cool bed');
-      if (!hasFanOff) end.push('M107 ; Turn off part fan');
-      if (!hasMotorOff) end.push('M84 ; Disable motors');
-      if (end.length && result.trim()) result = result.replace(/\s*$/, '') + '\n\n; === G-Code Editor Print End ===\n' + end.join('\n');
-
-      return result;
+      const lines = setupText.split(/\r?\n/);
+      let lastExtrusion = -1;
+      lines.forEach((raw, index) => {
+        const command = raw.split(';')[0].trim().toUpperCase();
+        if (/^G1(?:\s|$)/.test(command) && /\bE[-+]?(?:\d+\.?\d*|\.\d+)/.test(command)) lastExtrusion = index;
+      });
+      const cleaned = lines.filter((raw, index) => {
+        if (lastExtrusion < 0) return true;
+        if (index <= lastExtrusion) return true;
+        const command = raw.split(';')[0].trim().toUpperCase();
+        return !/^M104\s+S0(?:\s|$)/.test(command) &&
+          !/^M140\s+S0(?:\s|$)/.test(command) &&
+          !/^M109\s+R(?:\s|$)/.test(command) &&
+          !/^M107(?:\s|$)/.test(command) &&
+          !/^M84(?:\s|$)/.test(command);
+      });
+      return cleaned.join('\n').replace(/\s*$/, '') + '\n\n' + end.join('\n');
     }
 
     function applyTemperatureControls(text) {
@@ -449,11 +531,11 @@
       const nozzle = setupValue('nozzleTemp', 210);
       const bed = setupValue('bedTemp', 60);
       const fan = Math.round(setupValue('fanSpeed', 100) * 255 / 100);
-      result = result.replace(/(^|\r?\n)(M104)(\s+S)[0-9]+(?:\.[0-9]+)?/i, `$1$2$3${nozzle}`);
-      result = result.replace(/(^|\r?\n)(M109)(\s+S)[0-9]+(?:\.[0-9]+)?/i, `$1$2$3${nozzle}`);
-      result = result.replace(/(^|\r?\n)(M140)(\s+S)[0-9]+(?:\.[0-9]+)?/i, `$1$2$3${bed}`);
-      result = result.replace(/(^|\r?\n)(M190)(\s+S)[0-9]+(?:\.[0-9]+)?/i, `$1$2$3${bed}`);
-      result = result.replace(/(^|\r?\n)(M106)(\s+S)[0-9]+(?:\.[0-9]+)?/i, `$1$2$3${fan}`);
+      result = result.replace(/(^|\r?\n)(M104)(\s+S)(?!0(?:\.0+)?(?:\s|;|$))[0-9]+(?:\.[0-9]+)?/i, `$1$2$3${nozzle}`);
+      result = result.replace(/(^|\r?\n)(M109)(\s+S)(?!0(?:\.0+)?(?:\s|;|$))[0-9]+(?:\.[0-9]+)?/i, `$1$2$3${nozzle}`);
+      result = result.replace(/(^|\r?\n)(M140)(\s+S)(?!0(?:\.0+)?(?:\s|;|$))[0-9]+(?:\.[0-9]+)?/i, `$1$2$3${bed}`);
+      result = result.replace(/(^|\r?\n)(M190)(\s+S)(?!0(?:\.0+)?(?:\s|;|$))[0-9]+(?:\.[0-9]+)?/i, `$1$2$3${bed}`);
+      result = result.replace(/(^|\r?\n)(M106)(\s+S)(?!0(?:\.0+)?(?:\s|;|$))[0-9]+(?:\.[0-9]+)?/i, `$1$2$3${fan}`);
       return result;
     }
 
@@ -793,6 +875,7 @@
 
       if (selectedObjIdx >= gcodeObjects.length) selectedObjIdx = gcodeObjects.length - 1;
       selectObject(selectedObjIdx);
+      updateOverlapStatus();
     }
 
     // Transform Selected Object OR All Objects on the Bed
@@ -1195,7 +1278,8 @@
         processed = enforceAutoM600(processed);
         document.getElementById('gcodeEditor').value = processed;
         parseAndRender();
-        toast(`Imported ${f.name} (setup checked${document.getElementById('autoM600Chk').checked ? ', M600 applied' : ''})`);
+        const overlaps = updateOverlapStatus();
+        toast(`Imported ${f.name} (setup checked${overlaps.length ? `, ${overlaps.length} potential overlap(s) flagged` : ''})`);
       };
       r.readAsText(f);
     };

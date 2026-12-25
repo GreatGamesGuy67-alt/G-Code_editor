@@ -15,7 +15,9 @@ A browser-based 3D G-code editor and preview tool for the Elegoo Neptune 4 Pro. 
 - Automatically add `M600` swaps when the active tool changes
 - Configure nozzle, bed, fan, layer, speed, and retraction values
 - Add missing Neptune 4 Pro startup and shutdown commands automatically
+- Add an end-of-print Z lift and nozzle cooldown sequence
 - Read temperatures from imports and preserve existing slicer commands
+- Flag potential overlaps using object bounding boxes
 - Download edited files as `.gcode`
 - Includes sample cube and spiral presets plus example G-code files
 
@@ -41,7 +43,7 @@ You can also deploy the repository with the included `redeploy.yml` GitHub Actio
 6. Use the tool ribbon to move, scale, rotate, reform, or delete objects.
 7. Enter a filename and click **Download As .gcode** to save the result.
 
-When **Auto Setup** is enabled, imports and downloads receive missing commands such as homing, absolute positioning, extrusion reset, nozzle/bed temperatures, fan setup, and print-end commands. Existing slicer commands are preserved.
+When **Auto Setup** is enabled, imports and downloads receive missing commands such as homing, positioning modes, extrusion reset, heater waits, and a configurable end-of-print Z lift and cooldown. Existing slicer commands and temperatures are preserved where present. The overlap indicator checks object bounding boxes and is only a warning; it does not merge or rewrite imported toolpaths.
 
 The editor is designed around a `225 x 225 x 265 mm` Neptune 4 Pro build volume. Always review generated G-code before sending it to a printer.
 
@@ -80,4 +82,4 @@ Use a current desktop browser with WebGL enabled. An internet connection may be 
 
 ## Safety
 
-This is an editing and preview tool, not a slicer or G-code validator. Generated files are not guaranteed to be compatible with every printer or printer firmware. Inspect the toolpaths and test output carefully before printing.
+This is an editing and preview tool, not a slicer or G-code validator. Generated files are not guaranteed to be compatible with every printer or printer firmware. The app cannot safely fuse arbitrary imported G-code paths into merged geometry. Inspect the toolpaths and test output carefully before printing.

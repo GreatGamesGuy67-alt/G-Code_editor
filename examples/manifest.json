@@ -1,1 +1,26 @@
-//make manifest for path and src like https://greatgamesguy67-alt.github.io/G-Code_editor/examples/thing.gcode and reraltive paths like /thing.gcode and desc and name
+[
+  {
+    "name": "Scp-500",
+    "description": "SCP-500 G-code sample",
+    "path": "https://greatgamesguy67-alt.github.io/G-Code_editor/examples/Scp-500.gcode",
+    "src": "/G-Code_editor/examples/Scp-500.gcode"
+  },
+  {
+    "name": "Test",
+    "description": "Test G-code sample",
+    "path": "https://greatgamesguy67-alt.github.io/G-Code_editor/examples/Test.gcode",
+    "src": "/G-Code_editor/examples/Test.gcode"
+  },
+  {
+    "name": "SCP-O5 Keycard",
+    "description": "SCP O5 keycard G-code sample",
+    "path": "https://greatgamesguy67-alt.github.io/G-Code_editor/examples/scp-O5-keycard.gcode",
+    "src": "/G-Code_editor/examples/scp-O5-keycard.gcode"
+  },
+  {
+    "name": "Tool Holder",
+    "description": "Tool holder G-code sample",
+    "path": "https://greatgamesguy67-alt.github.io/G-Code_editor/examples/tool_holder.gcode",
+    "src": "/G-Code_editor/examples/tool_holder.gcode"
+  }
+]
